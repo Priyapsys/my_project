@@ -12,11 +12,9 @@
 //  - Compliance check (step 1) is also pure and runs outside the DB tx.
 //  - If anything inside the DB transaction throws, PostgreSQL automatically
 //    rolls back all changes — no orphaned debits, no phantom credits.
-//  - Settlement queue enqueue (step 9) runs AFTER commit. The settlement
-//    queue is in-memory and idempotent — if the server crashes between
-//    commit and enqueue, the transaction is safely persisted and can be
-//    picked up by a future settlement sweep.
-//    FLAG: Settlement queue should be persisted in a future pass.
+//  - Settlement queue enqueue (step 9) runs inside the same database
+//    transaction as the ledger writes; the queue is PostgreSQL-backed,
+//    so the transfer and its queue entry commit or roll back together.
 //  - Uses typed error classes instead of string-prefix errors.
 // ============================================================
 
