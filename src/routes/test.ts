@@ -32,6 +32,7 @@ router.post('/reset', async (_req: Request, res: Response) => {
     await db('accounts').del();
     await db('transactions').del();
     await db('treasury_reserves').del();
+    await db('settlement_proofs').del().catch(() => undefined);
     await db('settlement_batches').del();
     await db('settlement_queue').del();
     await db('kyc_records').del();

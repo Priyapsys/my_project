@@ -284,6 +284,91 @@ export async function getAllSettlementBatches(): Promise<any[]> {
   return db('settlement_batches').orderBy('created_at', 'desc').select('*');
 }
 
+export interface SettlementProofRecord {
+  id: string;
+  batch_id: string;
+  chain: 'solana' | 'stellar';
+  network: string;
+  tx_hash: string | null;
+  explorer_url: string | null;
+  status: 'submitted' | 'pending' | 'confirmed' | 'failed';
+  error_details: string | null;
+  submitted_at: Date;
+  confirmed_at: Date | null;
+}
+
+export async function updateSettlementBatchMetadata(
+  batchId: string,
+  selectedNetwork: string,
+  errorDetails: string | null = null,
+  trx?: Knex.Transaction
+): Promise<void> {
+  const db = trx ?? getDb();
+  await db('settlement_batches').where({ batch_id: batchId }).update({
+    selected_network: selectedNetwork,
+    error_details: errorDetails,
+    updated_at: new Date(),
+  });
+}
+
+export async function upsertSettlementProof(
+  proof: Omit<SettlementProofRecord, 'submitted_at' | 'confirmed_at'> & {
+    submitted_at?: Date;
+    confirmed_at?: Date | null;
+  },
+  trx?: Knex.Transaction
+): Promise<void> {
+  const db = trx ?? getDb();
+  const now = new Date();
+  await db('settlement_proofs')
+    .insert({
+      id: proof.id,
+      batch_id: proof.batch_id,
+      chain: proof.chain,
+      network: proof.network,
+      tx_hash: proof.tx_hash,
+      explorer_url: proof.explorer_url,
+      status: proof.status,
+      error_details: proof.error_details,
+      submitted_at: proof.submitted_at ?? now,
+      confirmed_at: proof.confirmed_at ?? null,
+      created_at: now,
+      updated_at: now,
+    })
+    .onConflict(['batch_id', 'chain'])
+    .merge({
+      network: proof.network,
+      tx_hash: proof.tx_hash,
+      explorer_url: proof.explorer_url,
+      status: proof.status,
+      error_details: proof.error_details,
+      confirmed_at: proof.confirmed_at ?? null,
+      updated_at: now,
+    });
+}
+
+export async function getSettlementProofsByBatchId(
+  batchId: string
+): Promise<SettlementProofRecord[]> {
+  const db = getDb();
+  return db('settlement_proofs')
+    .where({ batch_id: batchId })
+    .orderBy('created_at', 'asc')
+    .select('*');
+}
+
+export async function getAllSettlementProofs(): Promise<SettlementProofRecord[]> {
+  const db = getDb();
+  return db('settlement_proofs').orderBy('created_at', 'desc').select('*');
+}
+
+export async function getPendingSettlementProofs(): Promise<SettlementProofRecord[]> {
+  const db = getDb();
+  return db('settlement_proofs')
+    .whereIn('status', ['submitted', 'pending'])
+    .select('*');
+}
+
 
 // ----------------------------
 //  Seed Initial Balances
