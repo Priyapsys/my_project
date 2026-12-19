@@ -29,4 +29,6 @@ test-results/
 .wallet.json
 globalpay.sqlite
 .env
+contracts/*/target/
+.stellar/
 

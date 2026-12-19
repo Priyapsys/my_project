@@ -37,6 +37,12 @@ const config: Config = {
   roots: ['<rootDir>/tests'],
   testMatch: ['**/*.test.ts'],
   moduleFileExtensions: ['ts', 'js', 'json'],
+  transform: {
+    '^.+\\.[tj]s$': ['ts-jest', { tsconfig: { allowJs: true } }],
+  },
+  transformIgnorePatterns: [
+    'node_modules[/\\\\](?!(uint8array-extras|@exodus[/\\\\]bytes|@noble[/\\\\]|@stellar[/\\\\]stellar-sdk[/\\\\]node_modules[/\\\\]@noble[/\\\\]))',
+  ],
   // Give DB operations generous timeouts
   testTimeout: 30000,
   // Ensure clean state between test files
