@@ -1,69 +1,161 @@
-# GlobalPay: Real-Time Payment & Settlement System
+# GlobalPay: Real-Time Multi-Chain Payment & Settlement System
 
-GlobalPay is a production-grade, modular financial system designed to process cross-border payments instantly while anchoring batched transactions to a blockchain for immutable proof and settlement cost optimization.
+GlobalPay is a modular financial system designed to process cross-border payments instantly in a PostgreSQL-backed multi-currency ledger while anchoring batched settlement hashes to **Solana** (SPL Memo on Devnet) and **Stellar** (Soroban smart contract on Testnet) for immutable proof-of-existence.
 
-## 🚀 Key Features
+---
 
-* **Instant Transaction Ledger**: In-memory optimized ledger executes transfers with sub-second latency.
-* **Batch Settlement**: Groups multiple transactions to drastically reduce blockchain settlement costs.
-* **Settlement Proof Anchor**: Anchors transaction batch cryptographic hashes to a public blockchain layer (Solana Devnet) for immutable proof-of-existence and cost-optimized verification without executing complex on-chain smart contracts.
-* **Streamlined KYC**: A 3-step simulated flow capturing essential compliance details with liveness checks.
-* **Modern Frontend**: A fully responsive interface built with React and Vite featuring dynamic routing, clean CSS styles, and interactive settlement panels.
-* **Modular Backend Architecture**: Clean Node.js (TypeScript) environment decoupling FX conversions, treasury, compliance, and ledger management.
+## Architecture Overview
 
-## 🛠️ Technology Stack
+```text
+Transaction Processing (Compliance -> FX -> Treasury -> PostgreSQL Ledger + Queue)
+    ↓
+Settlement Engine (Flush Queue -> Netting -> Batch Summary -> SHA-256 Batch Hash)
+    ↓
+Multi-Chain Blockchain Service (src/services/blockchainService.ts)
+    ├── SolanaAdapter  (SPL Memo Program on Solana Devnet)
+    └── StellarAdapter (Soroban Smart Contract on Stellar Testnet)
+```
 
-* **Frontend**: React 18, Vite, CSS Modules
-* **Backend**: Node.js, Express, TypeScript, `ts-node-dev`
-* **Network Proofs**: Simulated Blockchain Settlement Engine
-* **Testing**: Automated End-to-End (`bash`) test flows
+- **Hash once, anchor per selection**: The settlement engine computes the SHA-256 `batchHash` once and anchors that same hash to `solana` (default), `stellar`, or explicitly `both`.
+- **Verification-only anchoring**: Blockchains store cryptographic settlement proofs only; bank fund movement and multi-currency ledger balances remain in PostgreSQL.
+- **Per-chain proof isolation**: `settlement_proofs` stores each chain's `tx_hash`, `explorer_url`, `status` (`submitted`, `pending`, `confirmed`, `failed`), and `error_details` independently so a Stellar failure cannot corrupt an already-confirmed Solana proof.
 
-## 🏁 Getting Started
+---
 
-### 1. Backend Setup
+## Technology Stack
 
-From the root project directory:
+- **Frontend**: React 18, Vite, CSS Modules (`frontend/`)
+- **Backend**: Node.js, Express, TypeScript, Knex (`src/`)
+- **Database**: PostgreSQL 16 (production & integration tests), SQLite (lightweight unit tests only)
+- **Solana**: `@solana/web3.js`, `@solana/spl-memo`
+- **Stellar / Soroban**: `@stellar/stellar-sdk` + Rust Soroban contract (`contracts/settlement_proof/`)
+- **Testing**: Jest (unit & integration), Cargo (`soroban-sdk` testutils), Playwright (E2E)
+
+---
+
+## Environment Configuration
+
+Copy `.env.example` to `.env` and configure:
+
+### Database & Server
+- `DB_DRIVER`: `postgres` (required in production & integration tests) or `sqlite` (unit tests only)
+- `DATABASE_URL`: PostgreSQL connection string (e.g. `postgres://globalpay:globalpay@localhost:5432/globalpay`)
+- `JWT_SECRET`: Strong random secret for JWT signing
+- `STRIPE_TEST_KEY`: Stripe test-mode key (`sk_test_...`; live `sk_live_` keys are blocked)
+
+### Solana Configuration
+- `SOLANA_NETWORK`: `devnet` (default), `testnet`, or `mainnet-beta`
+- `SOLANA_RPC_URL`: `https://api.devnet.solana.com`
+- `SOLANA_KEYPAIR` or `SOLANA_WALLET_PATH`: Devnet keypair (base58 or JSON byte array)
+
+### Stellar / Soroban Configuration
+- `STELLAR_NETWORK`: `testnet` (default), `futurenet`, or `mainnet`
+- `STELLAR_RPC_URL`: `https://soroban-testnet.stellar.org`
+- `STELLAR_HORIZON_URL`: `https://horizon-testnet.stellar.org`
+- `STELLAR_NETWORK_PASSPHRASE`: `Test SDF Network ; September 2015`
+- `STELLAR_CONTRACT_ID`: Deployed Soroban `settlement_proof` contract ID (`C...`)
+- `STELLAR_SECRET_KEY`: Stellar Testnet account secret seed (`S...`) — never commit or expose to `frontend/`
+
+---
+
+## Stellar Testnet & Soroban Contract Setup
+
+1. **Build & Test the Soroban Contract** (`contracts/settlement_proof/`):
+   ```bash
+   cargo test --manifest-path contracts/settlement_proof/Cargo.toml
+   cargo build --manifest-path contracts/settlement_proof/Cargo.toml --target wasm32v1-none --release
+   ```
+2. **Create & Fund a Stellar Testnet Account**:
+   ```bash
+   # Generate a Testnet keypair and fund via Friendbot (Testnet only)
+   curl "https://friendbot.stellar.org?addr=<PUBLIC_G_ADDRESS>"
+   ```
+3. **Deploy & Initialize on Stellar Testnet**:
+   ```bash
+   stellar contract deploy \
+     --wasm contracts/settlement_proof/target/wasm32v1-none/release/settlement_proof.wasm \
+     --source-account <STELLAR_SECRET_KEY> \
+     --network testnet \
+     --rpc-url https://soroban-testnet.stellar.org \
+     --network-passphrase "Test SDF Network ; September 2015"
+
+   stellar contract invoke \
+     --id <STELLAR_CONTRACT_ID> \
+     --source-account <STELLAR_SECRET_KEY> \
+     --network testnet \
+     --rpc-url https://soroban-testnet.stellar.org \
+     --network-passphrase "Test SDF Network ; September 2015" \
+     -- initialize --admin <PUBLIC_G_ADDRESS>
+   ```
+
+---
+
+## Running Backend & Frontend
+
+### 1. Backend
 ```bash
-npm install
+npm ci
+npm run migrate
 npm run dev
 ```
-*(The backend will start locally on `http://localhost:3000`)*
+*(Starts on `http://localhost:3000`)*
 
-### 2. Frontend Setup
-
-In a separate terminal, navigate into the frontend directory:
+### 2. Frontend
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
-*(The frontend application will launch locally via Vite on `http://localhost:5173`)*
+*(Starts on `http://localhost:5173`)*
 
-## 🧪 Testing
+---
 
-- **Unit tests**: Fast unit tests run against local SQLite by default (`DB_DRIVER=sqlite`).
-- **Money-path integration tests**: Integration tests that test row locking (`SELECT FOR UPDATE`), concurrency, or PostgreSQL-specific semantics require a real PostgreSQL instance (`DB_DRIVER=postgres`).
-- To run tests:
-  ```bash
-  # Unit tests (SQLite default)
-  npm test
+## Multi-Chain Settlement API & Usage
 
-  # Integration tests against PostgreSQL
-  DB_DRIVER=postgres DATABASE_URL=postgres://user:password@localhost:5432/globalpay npm test
-  ```
+All settlement endpoints require `Authorization: Bearer <jwt>`. `run`, `history`, and `reconcile` require `admin` role (`alice` in dev seed).
 
-## 🗄️ Database Configuration
+- `GET /api/settlement/networks` — Supported selections (`solana`, `stellar`, `both`) and current network config (secrets redacted)
+- `GET /api/settlement/networks/health` — Live RPC health check for Solana Devnet and Stellar Testnet
+- `POST /api/settlement/run` (requires `Idempotency-Key`) — Body `{ "network": "solana" | "stellar" | "both" }` (defaults to `"solana"`)
+- `GET /api/settlement/history` — Batch history with per-chain `proofs[]` and explorer links
+- `GET /api/settlement/:batchId/verify` (optional `?network=solana|stellar`) — Verifies stored `batchHash` against on-chain memo / Soroban contract state
+- `GET /api/settlement/:batchId/tx` — Fetches live blockchain transaction status for the batch
+- `POST /api/settlement/reconcile` — Reconciles pending batches and proofs across Solana and Stellar
 
-Set `DB_DRIVER` in your environment:
-- `DB_DRIVER=postgres` (Default, **strictly required** in `production`). Connects using `DATABASE_URL`. If PostgreSQL is unreachable, the server fails loudly with no silent fallbacks.
-- `DB_DRIVER=sqlite` (Lightweight local development / unit tests only). Never permitted when `NODE_ENV=production`.
+### Explorer Links
+- **Solana Devnet**: `https://explorer.solana.com/tx/<txHash>?cluster=devnet`
+- **Stellar Testnet**: `https://stellar.expert/explorer/testnet/tx/<txHash>`
 
-## ⚖️ License
+In the **Settlement** tab of the dashboard, select **Solana**, **Stellar**, or **Both Networks**, click **Run Settlement**, and use **Verify** or **View Proof** on the resulting card.
+
+---
+
+## Testing
+
+```bash
+# Unit tests (SQLite default, mocked chain responses)
+npm test
+
+# Full PostgreSQL unit + integration suite
+DB_DRIVER=postgres DATABASE_URL=postgres://globalpay:globalpay@localhost:5432/globalpay npm test
+
+# Live Stellar Testnet integration test (real Soroban RPC + Testnet contract call)
+DB_DRIVER=postgres DATABASE_URL=postgres://globalpay:globalpay@localhost:5432/globalpay STELLAR_LIVE_TEST=true npx jest --config jest.config.ts tests/integration/stellar.test.ts
+```
+
+---
+
+## Verified vs. Mocked & Known Limitations
+
+- **Verified (Real)**:
+  - PostgreSQL 16 ledger, `SELECT FOR UPDATE` concurrency, idempotency, and settlement queue/batch persistence.
+  - Soroban `settlement_proof` Rust contract unit tests (`cargo test`) and live Stellar Testnet deployment (`CDI2HUOTIUC6AZVPFWYGCNAPFYHW53OHGCSMPJVLGWG5BW4LLKDEXODX`) + Testnet transaction & verification.
+  - Stellar Testnet & Solana Devnet RPC health checks.
+- **Mocked in Default/Unit Tests**:
+  - `NODE_ENV=test` uses simulated transaction hashes in `SolanaAdapter` and `StellarAdapter` unless `STELLAR_LIVE_TEST=true` is set.
+- **Known Limitations**:
+  - Live Solana Devnet anchoring requires funded devnet SOL on the configured `SOLANA_KEYPAIR` (public RPC airdrop faucet may be closed/rate-limited).
+  - Multi-network anchoring (`network: "both"`) is sequential and non-atomic across two independent blockchains; partial failure preserves the successful chain's proof and flags `PARTIAL_FAILURE` for reconciliation.
+
+## License
 MIT
-
-### Authentication
-
-- `POST /api/signup` with `{ userId, password }` creates a user with a scrypt password hash and starts KYC in `PENDING`.
-- `POST /api/login` requires the same credentials and returns a signed JWT with the configured expiry (default: 1 hour).
-- Development demo users are seeded only when `NODE_ENV` `production` is not set. Their password is `SEED_USER_PASSWORD` (development fallback: `DemoPassword123!`).
-- Settlement `run`, `history`, and `reconcile` endpoints require the database role `admin`.

@@ -1,26 +1,86 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { api } from '../api'
 import styles from './SettlementPanel.module.css'
 
-function SettlementStatusCard({ batchId, status, explorerUrl, txHash, batchHash, transactionCount, totalVolume, timestamp, anchoredAt, isNew }) {
+const NETWORK_OPTIONS = [
+  { id: 'solana',  label: 'Solana',        sub: 'SPL Memo · Devnet' },
+  { id: 'stellar', label: 'Stellar',       sub: 'Soroban Contract · Testnet' },
+  { id: 'both',    label: 'Both Networks', sub: 'Solana + Stellar' },
+]
+
+function formatNetworkLabel(selectedNetwork) {
+  if (selectedNetwork === 'both') return 'Solana + Stellar'
+  if (selectedNetwork === 'stellar') return 'Stellar Testnet'
+  return 'Solana Devnet'
+}
+
+function truncateHash(val, head = 12, tail = 8) {
+  if (!val) return '—'
+  if (val.length <= head + tail + 3) return val
+  return `${val.slice(0, head)}…${val.slice(-tail)}`
+}
+
+function SettlementStatusCard({
+  batchId,
+  selectedNetwork = 'solana',
+  status,
+  explorerUrl,
+  txHash,
+  batchHash,
+  transactionCount,
+  totalVolume,
+  timestamp,
+  anchoredAt,
+  proofs = [],
+  onVerify,
+  verifying,
+  verifyResult,
+  isNew,
+}) {
   const isVerified = status === 'VERIFIED'
+  const isFailed = status === 'FAILED' || status === 'PARTIAL_FAILURE'
   const displayTime = timestamp
     ? new Date(timestamp).toLocaleTimeString()
     : anchoredAt
       ? new Date(anchoredAt).toLocaleTimeString()
       : null
 
+  const normalizedProofs =
+    proofs && proofs.length > 0
+      ? proofs
+      : txHash
+        ? [{
+            chain: selectedNetwork === 'stellar' ? 'stellar' : 'solana',
+            network: selectedNetwork === 'stellar' ? 'testnet' : 'devnet',
+            txHash,
+            explorerUrl:
+              explorerUrl ||
+              (selectedNetwork === 'stellar'
+                ? `https://stellar.expert/explorer/testnet/tx/${txHash}`
+                : `https://explorer.solana.com/tx/${txHash}?cluster=devnet`),
+            status: isVerified ? 'confirmed' : isFailed ? 'failed' : 'pending',
+          }]
+        : []
+
+  const primaryExplorer = explorerUrl || normalizedProofs[0]?.explorerUrl || null
+
   return (
     <div
       data-testid="settlement-status-card"
       className={`${styles.statusCard} ${isNew ? styles.statusCardNew : ''}`}
     >
-      {/* Top row: status badge + label */}
+      {/* Top row: status badge + label + primary proof link */}
       <div className={styles.scHeader}>
         <div className={styles.scLeft}>
           <div
             data-testid="settlement-status-badge"
-            className={`${styles.verifiedBadge} ${isVerified ? styles.verifiedBadgeOn : styles.verifiedBadgeOff}`}
+            className={`${styles.verifiedBadge} ${
+              isVerified
+                ? styles.verifiedBadgeOn
+                : isFailed
+                  ? styles.verifiedBadgeFail
+                  : styles.verifiedBadgeOff
+            }`}
           >
             {isVerified ? (
               <>
@@ -29,6 +89,14 @@ function SettlementStatusCard({ batchId, status, explorerUrl, txHash, batchHash,
                   <path d="M4.5 8.5l2.5 2.5 4.5-5" stroke="#00D4AA" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
                 </svg>
                 VERIFIED ✅
+              </>
+            ) : isFailed ? (
+              <>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <circle cx="8" cy="8" r="8" fill="rgba(255,82,82,0.18)"/>
+                  <path d="M5 5l6 6M11 5l-6 6" stroke="#ff5252" strokeWidth="1.5" strokeLinecap="round"/>
+                </svg>
+                {status}
               </>
             ) : (
               <>
@@ -41,34 +109,60 @@ function SettlementStatusCard({ batchId, status, explorerUrl, txHash, batchHash,
             )}
           </div>
           <div className={styles.scLabel}>
-            {isVerified ? 'Settlement Secured' : 'Awaiting Confirmation'}
+            {isVerified ? 'Settlement Secured' : isFailed ? 'Anchor Issue' : 'Awaiting Confirmation'}
           </div>
+          <span className={styles.chainTag} data-testid="settlement-network-badge">
+            {formatNetworkLabel(selectedNetwork)}
+          </span>
         </div>
-        {explorerUrl && (
-          <a
-            href={explorerUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="view-proof-button"
-            className={styles.viewProofBtn}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-              <polyline points="15 3 21 3 21 9"/>
-              <line x1="10" y1="14" x2="21" y2="3"/>
-            </svg>
-            View Proof
-          </a>
-        )}
+
+        <div className={styles.scActions}>
+          {onVerify && (
+            <button
+              type="button"
+              data-testid="verify-proof-button"
+              className={styles.verifyBtn}
+              onClick={() => onVerify(batchId)}
+              disabled={verifying}
+            >
+              {verifying ? 'Verifying…' : 'Verify'}
+            </button>
+          )}
+          {primaryExplorer && (
+            <a
+              href={primaryExplorer}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="view-proof-button"
+              className={styles.viewProofBtn}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                <polyline points="15 3 21 3 21 9"/>
+                <line x1="10" y1="14" x2="21" y2="3"/>
+              </svg>
+              View Proof
+            </a>
+          )}
+        </div>
       </div>
 
-      {/* Batch ID row */}
+      {/* Batch ID & Batch Hash */}
       <div className={styles.scBatchRow}>
         <span className={styles.scFieldLabel}>Batch ID</span>
         <span className={`${styles.scBatchId} mono`} data-testid="settlement-batch-id" title={batchId}>
           {batchId.length > 36 ? `${batchId.slice(0, 20)}…${batchId.slice(-12)}` : batchId}
         </span>
       </div>
+
+      {batchHash && (
+        <div className={styles.scBatchRow}>
+          <span className={styles.scFieldLabel}>Batch Hash</span>
+          <span className={`${styles.scBatchId} mono`} data-testid="settlement-batch-hash" title={batchHash}>
+            {truncateHash(batchHash, 16, 12)}
+          </span>
+        </div>
+      )}
 
       {/* Details grid */}
       <div className={styles.scGrid}>
@@ -94,6 +188,57 @@ function SettlementStatusCard({ batchId, status, explorerUrl, txHash, batchHash,
         )}
       </div>
 
+      {/* Per-chain Proof Records */}
+      {normalizedProofs.length > 0 && (
+        <div className={styles.proofList} data-testid="settlement-proof-list">
+          {normalizedProofs.map((p) => (
+            <div key={`${batchId}-${p.chain}`} className={styles.proofRow}>
+              <div className={styles.proofMeta}>
+                <span className={styles.proofChain}>{p.chain.toUpperCase()}</span>
+                <span className={styles.proofNet}>{p.network}</span>
+                <span className={`mono ${styles.proofHash}`} title={p.txHash || ''}>
+                  {truncateHash(p.txHash, 10, 8)}
+                </span>
+              </div>
+              <div className={styles.proofRight}>
+                <span
+                  className={`${styles.proofStatus} ${
+                    p.status === 'confirmed'
+                      ? styles.proofConfirmed
+                      : p.status === 'failed'
+                        ? styles.proofFailed
+                        : styles.proofPending
+                  }`}
+                >
+                  {p.status}
+                </span>
+                {p.explorerUrl && (
+                  <a
+                    href={p.explorerUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={styles.proofLink}
+                  >
+                    Explorer ↗
+                  </a>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Live verification result */}
+      {verifyResult && (
+        <div
+          data-testid="settlement-verify-result"
+          className={`${styles.verifyBanner} ${verifyResult.verified ? styles.verifyBannerOk : styles.verifyBannerFail}`}
+        >
+          {verifyResult.verified ? '✅ On-chain verification passed: ' : '⚠️ Verification check: '}
+          {verifyResult.message}
+        </div>
+      )}
+
       {/* Proof anchor note */}
       {isVerified && (
         <div className={styles.scProofNote}>
@@ -102,7 +247,7 @@ function SettlementStatusCard({ batchId, status, explorerUrl, txHash, batchHash,
               stroke="#00D4AA" strokeWidth="1.2" fill="rgba(0,212,170,0.15)"/>
             <path d="M5 8.5l2 2 4-4" stroke="#00D4AA" strokeWidth="1.3" strokeLinecap="round"/>
           </svg>
-          Cryptographic proof anchored on Solana Devnet · Immutable · Tamper-proof
+          Cryptographic proof anchored on {formatNetworkLabel(selectedNetwork)} · Immutable · Tamper-proof
         </div>
       )}
     </div>
@@ -110,21 +255,35 @@ function SettlementStatusCard({ batchId, status, explorerUrl, txHash, batchHash,
 }
 
 export default function SettlementPanel({ session, addToast, queueSize, onSettled }) {
+  const [selectedNetwork, setSelectedNetwork] = useState('solana')
+  const [networkHealth, setNetworkHealth] = useState([])
   const [loading, setLoading]     = useState(false)
   const [result, setResult]       = useState(null)
   const [history, setHistory]     = useState([])
   const [loadingHist, setLoadingHist] = useState(true)
+  const [verifyingId, setVerifyingId] = useState(null)
+  const [verifyResults, setVerifyResults] = useState({})
 
-  const loadHistory = async () => {
+  const loadHistory = useCallback(async () => {
     setLoadingHist(true)
     try {
       const data = await api.settlementHistory(session.token)
       setHistory(data.batches ?? [])
     } catch { /* silent */ }
     setLoadingHist(false)
-  }
+  }, [session.token])
 
-  useEffect(() => { loadHistory() }, [])
+  const loadNetworkHealth = useCallback(async () => {
+    try {
+      const data = await api.settlementNetworksHealth(session.token)
+      setNetworkHealth(data.networks ?? [])
+    } catch { /* silent */ }
+  }, [session.token])
+
+  useEffect(() => {
+    loadHistory()
+    loadNetworkHealth()
+  }, [loadHistory, loadNetworkHealth])
 
   const handleSettle = async () => {
     if (queueSize === 0) {
@@ -134,15 +293,40 @@ export default function SettlementPanel({ session, addToast, queueSize, onSettle
     setLoading(true)
     setResult(null)
     try {
-      const data = await api.settlementRun(session.token)
+      const data = await api.settlementRun(session.token, selectedNetwork)
       setResult(data)
-      addToast('Settlement verified and anchored to blockchain!', 'success')
+      addToast(
+        data.partialFailure
+          ? 'Settlement anchored with partial chain failure — check proof details.'
+          : `Settlement anchored on ${formatNetworkLabel(selectedNetwork)}!`,
+        data.partialFailure ? 'error' : 'success'
+      )
       onSettled?.()
       loadHistory()
     } catch (err) {
       addToast(err.message, 'error')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleVerify = async (batchId) => {
+    setVerifyingId(batchId)
+    try {
+      const data = await api.settlementVerify(session.token, batchId)
+      setVerifyResults((prev) => ({ ...prev, [batchId]: data }))
+      addToast(
+        data.verified ? 'On-chain proof verified!' : 'On-chain proof verification failed.',
+        data.verified ? 'success' : 'error'
+      )
+    } catch (err) {
+      setVerifyResults((prev) => ({
+        ...prev,
+        [batchId]: { verified: false, message: err.message },
+      }))
+      addToast(err.message, 'error')
+    } finally {
+      setVerifyingId(null)
     }
   }
 
@@ -168,7 +352,7 @@ export default function SettlementPanel({ session, addToast, queueSize, onSettle
           <div>
             <h2 className={styles.heroTitle}>Settlement Engine</h2>
             <p className={styles.heroSub}>
-              Batch transactions · Blockchain proof · Verified on-chain
+              Batch transactions · Multi-chain proof · Verified on-chain
             </p>
           </div>
         </div>
@@ -179,12 +363,48 @@ export default function SettlementPanel({ session, addToast, queueSize, onSettle
         </div>
       </div>
 
+      {/* ── Settlement Network Selector & Status ── */}
+      <div className={styles.networkBox} data-testid="network-selector">
+        <div className={styles.networkHeader}>
+          <span className={styles.networkTitle}>Settlement Network</span>
+          <div className={styles.healthPills}>
+            {networkHealth.map((h) => (
+              <span
+                key={h.chain}
+                data-testid={`network-health-${h.chain}`}
+                className={`${styles.healthPill} ${h.healthy ? styles.healthOk : styles.healthDown}`}
+                title={h.error || `${h.rpcUrl} (${h.latencyMs}ms)`}
+              >
+                <span className={styles.healthDot} />
+                {h.chain} ({h.network}): {h.healthy ? 'online' : 'offline'}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div className={styles.networkOptions}>
+          {NETWORK_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              data-testid={`network-option-${opt.id}`}
+              className={`${styles.networkBtn} ${selectedNetwork === opt.id ? styles.networkBtnActive : ''}`}
+              onClick={() => setSelectedNetwork(opt.id)}
+              disabled={loading}
+            >
+              <span className={styles.networkBtnLabel}>{opt.label}</span>
+              <span className={styles.networkBtnSub}>{opt.sub}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* ── Flow Steps ── */}
       <div className={styles.flowRow}>
         {[
           { icon: '≡', label: 'Collect', sub: 'Queue txs' },
           { icon: '⊕', label: 'Batch',   sub: 'Group all' },
-          { icon: '⛓', label: 'Anchor',  sub: 'Blockchain' },
+          { icon: '⛓', label: 'Anchor',  sub: formatNetworkLabel(selectedNetwork) },
           { icon: '✅', label: 'Verify',  sub: 'Proof' },
         ].map((s, i) => (
           <div key={i} className={styles.flowItem}>
@@ -211,10 +431,10 @@ export default function SettlementPanel({ session, addToast, queueSize, onSettle
             </svg>
           )}
           {loading
-            ? 'Anchoring to Blockchain…'
+            ? `Anchoring to ${formatNetworkLabel(selectedNetwork)}…`
             : queueSize === 0
               ? 'No Transactions Pending'
-              : `Run Settlement · ${queueSize} txs`}
+              : `Run Settlement (${formatNetworkLabel(selectedNetwork)}) · ${queueSize} txs`}
         </button>
         {queueSize === 0 && (
           <p className={styles.hint}>Make some transfers first, then run settlement.</p>
@@ -233,6 +453,7 @@ export default function SettlementPanel({ session, addToast, queueSize, onSettle
           </div>
           <SettlementStatusCard
             batchId={result.batchId}
+            selectedNetwork={result.selectedNetwork || selectedNetwork}
             status={result.status}
             explorerUrl={result.explorerUrl}
             txHash={result.txHash}
@@ -240,6 +461,10 @@ export default function SettlementPanel({ session, addToast, queueSize, onSettle
             transactionCount={result.transactionCount}
             totalVolume={result.totalVolume}
             timestamp={result.timestamp}
+            proofs={result.proofs}
+            onVerify={handleVerify}
+            verifying={verifyingId === result.batchId}
+            verifyResult={verifyResults[result.batchId]}
             isNew={true}
           />
         </div>
@@ -262,13 +487,18 @@ export default function SettlementPanel({ session, addToast, queueSize, onSettle
               >
                 <SettlementStatusCard
                   batchId={b.batchId}
+                  selectedNetwork={b.selectedNetwork || 'solana'}
                   status={b.status}
-                  explorerUrl={b.txHash ? `https://explorer.solana.com/tx/${b.txHash}?cluster=devnet` : null}
+                  explorerUrl={b.explorerUrl}
                   txHash={b.txHash}
                   batchHash={b.batchHash}
                   transactionCount={b.transactionCount}
                   totalVolume={b.totalVolume}
                   anchoredAt={b.anchoredAt}
+                  proofs={b.proofs}
+                  onVerify={handleVerify}
+                  verifying={verifyingId === b.batchId}
+                  verifyResult={verifyResults[b.batchId]}
                   isNew={false}
                 />
               </div>

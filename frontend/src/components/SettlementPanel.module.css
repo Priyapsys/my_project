@@ -302,6 +302,160 @@
   gap: 8px;
 }
 
+/* ── Multi-Chain Selector & Proofs ── */
+.networkBox {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.networkHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.networkTitle {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+.healthPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.healthPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  text-transform: capitalize;
+}
+.healthOk { color: var(--teal); border-color: rgba(0, 212, 170, 0.3); }
+.healthDown { color: #ff9800; border-color: rgba(255, 152, 0, 0.3); }
+.healthDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.networkOptions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.networkBtn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 12px 14px;
+  background: var(--bg-elevated);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  text-align: left;
+}
+.networkBtn:hover:not(:disabled) {
+  border-color: var(--border-active);
+}
+.networkBtnActive {
+  border-color: var(--teal);
+  background: rgba(0, 212, 170, 0.09);
+  box-shadow: var(--shadow-teal);
+}
+.networkBtnLabel { font-size: 13px; font-weight: 700; }
+.networkBtnSub { font-size: 11px; color: var(--text-secondary); }
+
+.verifiedBadgeFail {
+  background: rgba(255, 82, 82, 0.12);
+  border: 1.5px solid rgba(255, 82, 82, 0.35);
+  color: #ff5252;
+}
+.chainTag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.scActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.verifyBtn {
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.verifyBtn:hover:not(:disabled) {
+  border-color: var(--border-active);
+}
+.proofList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.proofRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+.proofMeta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.proofChain { font-weight: 700; color: var(--teal); }
+.proofNet { color: var(--text-muted); font-size: 11px; }
+.proofHash { color: var(--text-secondary); }
+.proofRight { display: flex; align-items: center; gap: 10px; }
+.proofStatus { font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.proofConfirmed { color: var(--teal); }
+.proofPending { color: #ff9800; }
+.proofFailed { color: #ff5252; }
+.proofLink { color: var(--teal); font-weight: 600; text-decoration: none; }
+.proofLink:hover { text-decoration: underline; }
+.verifyBanner {
+  font-size: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+}
+.verifyBannerOk {
+  background: rgba(0, 212, 170, 0.1);
+  border: 1px solid rgba(0, 212, 170, 0.3);
+  color: var(--teal);
+}
+.verifyBannerFail {
+  background: rgba(255, 82, 82, 0.1);
+  border: 1px solid rgba(255, 82, 82, 0.3);
+  color: #ff5252;
+}
+
 /* ── Responsive ── */
 @media (max-width: 600px) {
   .heroCard {

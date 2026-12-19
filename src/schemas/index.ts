@@ -92,10 +92,16 @@ export const settlementRunSchema = z
       .int('batchSize must be a positive integer')
       .positive('batchSize must be a positive integer')
       .optional(),
+    network: z
+      .enum(['solana', 'stellar', 'both'], {
+        message: 'network must be one of: solana, stellar, both',
+      })
+      .optional()
+      .default('solana'),
   })
   .strict()
   .optional()
-  .default({});
+  .default({ network: 'solana' });
 
 export type SettlementRunSchemaInput = z.infer<typeof settlementRunSchema>;
 

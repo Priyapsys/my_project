@@ -1,168 +1,110 @@
 // ============================================================
-//  BLOCKCHAIN MODULE — Real Solana Devnet Settlement Proof Anchor
-// ============================================================
-// NOTE: The Solana SPL Memo program is utilized strictly as a
-//       Settlement Proof Anchor / proof-of-existence mechanism for
-//       batch hashes, NOT for smart contract settlement execution.
+//  BLOCKCHAIN SERVICE — Multi-Chain Coordinator & Backward-Compatible Facade
 // ============================================================
 
-import {
-  Connection,
-  Keypair,
-  Transaction,
-  TransactionInstruction,
-  LAMPORTS_PER_SOL,
-  PublicKey,
-} from '@solana/web3.js';
-import bs58 from 'bs58';
-import { logger } from '../utils/logger';
-import { SettlementAnchorFailedError } from '../utils/errors';
 import { createHash } from 'crypto';
+import { logger } from '../utils/logger';
 import { getAllSettlementBatches } from '../modules/ledger';
 import { getDb } from '../db/connection';
+import { SolanaAdapter } from './blockchain/solanaAdapter';
+import { StellarAdapter } from './blockchain/stellarAdapter';
+import {
+  BlockchainAdapter,
+  ChainTxStatusResult,
+  NetworkConfigInfo,
+  NetworkHealthStatus,
+  ProofSubmissionResult,
+  ProofVerificationResult,
+  SupportedChain,
+} from './blockchain/types';
 
 // ----------------------------
-//  Solana Devnet Connection & Wallet
+//  Adapter Registry
 // ----------------------------
-const DEVNET_RPC = process.env.SOLANA_RPC_URL || 'https://api.devnet.solana.com';
-const EXPLORER_BASE = 'https://explorer.solana.com/tx';
 
-const connection = new Connection(DEVNET_RPC, 'confirmed');
+const adapters: Map<SupportedChain, BlockchainAdapter> = new Map();
 
-// ----------------------------
-//  Wallet Persistence Logic
-// ----------------------------
-// TODO: In production, use a real KMS/secrets manager instead of env vars.
-function initWallet(): Keypair {
-  const secret = process.env.SOLANA_KEYPAIR;
-  if (secret) {
-    try {
-      if (secret.startsWith('[')) {
-        return Keypair.fromSecretKey(new Uint8Array(JSON.parse(secret)));
-      } else {
-        return Keypair.fromSecretKey(bs58.decode(secret));
-      }
-    } catch (err) {
-      logger.warn('Failed to parse SOLANA_KEYPAIR env var, falling back to new keypair.');
-    }
-  }
-  // Generate a fallback if env var is missing/invalid
-  const keypair = Keypair.generate();
-  logger.chain(`Generated fallback wallet: ${keypair.publicKey.toBase58()}`);
-  return keypair;
+export function registerBlockchainAdapter(adapter: BlockchainAdapter): void {
+  adapters.set(adapter.chain, adapter);
 }
 
-const persistentWallet = initWallet();
+// Register Solana (existing) and Stellar adapters
+const solanaAdapter = new SolanaAdapter();
+const stellarAdapter = new StellarAdapter();
+registerBlockchainAdapter(solanaAdapter);
+registerBlockchainAdapter(stellarAdapter);
+
+export function getBlockchainAdapter(chain: SupportedChain): BlockchainAdapter {
+  const adapter = adapters.get(chain);
+  if (!adapter) {
+    throw new Error(`Unsupported or unregistered blockchain adapter: ${chain}`);
+  }
+  return adapter;
+}
+
+export function getSupportedNetworks(): NetworkConfigInfo[] {
+  return Array.from(adapters.values()).map((a) => a.getNetworkInfo());
+}
+
+export async function getNetworksHealth(): Promise<NetworkHealthStatus[]> {
+  const list = Array.from(adapters.values());
+  return Promise.all(list.map((adapter) => adapter.checkHealth()));
+}
 
 // ----------------------------
 //  Internal helper — SHA-256 of any serialisable payload
 // ----------------------------
 
 export function hashBatchData(batchData: unknown): string {
-  const raw = typeof batchData === 'string'
-    ? batchData
-    : JSON.stringify(batchData);
+  const raw = typeof batchData === 'string' ? batchData : JSON.stringify(batchData);
   return createHash('sha256').update(raw, 'utf8').digest('hex');
 }
 
 // ----------------------------
-//  Real Solana Transaction
+//  Multi-Chain Coordinator Methods
+// ----------------------------
+
+export async function submitBatchProof(
+  chain: SupportedChain,
+  batchId: string,
+  batchHash: string
+): Promise<ProofSubmissionResult> {
+  const adapter = getBlockchainAdapter(chain);
+  return adapter.submitProof(batchId, batchHash);
+}
+
+export async function verifyBatchProof(
+  chain: SupportedChain,
+  batchId: string,
+  expectedHash: string,
+  txHash?: string | null
+): Promise<ProofVerificationResult> {
+  const adapter = getBlockchainAdapter(chain);
+  return adapter.verifyProof(batchId, expectedHash, txHash);
+}
+
+export async function getBlockchainTransactionDetails(
+  chain: SupportedChain,
+  txHash: string
+): Promise<ChainTxStatusResult & { explorerUrl: string }> {
+  const adapter = getBlockchainAdapter(chain);
+  const status = await adapter.getTransactionStatus(txHash);
+  return {
+    ...status,
+    explorerUrl: adapter.getExplorerUrl(txHash),
+  };
+}
+
+// ----------------------------
+//  Backward-Compatible Solana Exports
 // ----------------------------
 
 export async function sendBatchToBlockchain(
   batchId: string,
   batchHash: string
 ): Promise<{ txHash: string; explorerUrl: string }> {
-  logger.chain(`Preparing to anchor batch on Solana Devnet...`);
-
-  if (process.env.NODE_ENV === 'test') {
-    const mockSig = `5K1s${batchId.replace(/-/g, '').slice(0, 16)}devnet${Date.now().toString(36)}`;
-    const explorerUrl = `${EXPLORER_BASE}/${mockSig}?cluster=devnet`;
-    logger.chain(`[TEST MODE] Batch anchored on-chain`, { batchId, txHash: mockSig, explorerUrl });
-    return { txHash: mockSig, explorerUrl };
-  }
-
-  const keypair = persistentWallet;
-  logger.chain(`Using wallet: ${keypair.publicKey.toBase58()}`);
-
-  // ── Step 1: Check balance & conditionally airdrop ───────────
-  const balance = await connection.getBalance(keypair.publicKey);
-  const MIN_BALANCE = 0.05 * LAMPORTS_PER_SOL;
-
-  if (balance < MIN_BALANCE) {
-    logger.chain(`Balance low (${(balance / LAMPORTS_PER_SOL).toFixed(4)} SOL). Requesting airdrop...`);
-    let airdropSuccess = false;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        const airdropSig = await connection.requestAirdrop(keypair.publicKey, LAMPORTS_PER_SOL);
-        const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
-        await connection.confirmTransaction(
-          { signature: airdropSig, blockhash, lastValidBlockHeight },
-          'confirmed'
-        );
-        logger.chain(`Airdrop confirmed: ${airdropSig}`);
-        airdropSuccess = true;
-        break;
-      } catch (err: any) {
-        logger.warn?.(`[BlockchainService] Airdrop attempt ${attempt} failed: ${err.message || err}`);
-        if (attempt < 3) {
-          await new Promise(res => setTimeout(res, 2000));
-        }
-      }
-    }
-    if (!airdropSuccess) {
-      logger.warn?.(`[BlockchainService] Airdrop failed. Transaction may fail if balance is insufficient.`);
-    }
-  }
-
-  // ── Step 2: Build transaction ──────────────────────────────────
-  const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
-  
-  const instruction = new TransactionInstruction({
-    keys: [{ pubkey: keypair.publicKey, isSigner: true, isWritable: true }],
-    programId: MEMO_PROGRAM_ID,
-    data: Buffer.from(batchHash, 'utf8'),
-  });
-
-  const MAX_RETRIES = 3;
-  let lastError: any = null;
-
-  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
-      const tx = new Transaction({ feePayer: keypair.publicKey, blockhash, lastValidBlockHeight });
-      tx.add(instruction);
-      
-      tx.sign(keypair);
-      const rawTx = tx.serialize();
-      
-      logger.chain(`Sending tx for batch ${batchId}, waiting for confirmation (attempt ${attempt})...`);
-      const signature = await connection.sendRawTransaction(rawTx, { skipPreflight: false });
-
-      // Note: we use 'confirmed' commitment for faster feedback, acceptable finality risk for now
-      const confirmation = await connection.confirmTransaction(
-        { signature, blockhash, lastValidBlockHeight },
-        'confirmed'
-      );
-
-      if (confirmation.value.err) {
-        throw new Error(`Transaction failed: ${JSON.stringify(confirmation.value.err)}`);
-      }
-
-      const explorerUrl = `${EXPLORER_BASE}/${signature}?cluster=devnet`;
-      logger.chain(`✅ Batch anchored on-chain`, { batchId, txHash: signature, explorerUrl });
-      return { txHash: signature, explorerUrl };
-    } catch (error: any) {
-      logger.warn?.(`[BlockchainService] Anchor attempt ${attempt} failed: ${error.message || error}`);
-      lastError = error;
-      // Exponential backoff for RPC errors before retry
-      if (attempt < MAX_RETRIES) {
-        await new Promise(res => setTimeout(res, Math.pow(2, attempt) * 1000));
-      }
-    }
-  }
-
-  throw new SettlementAnchorFailedError(`Failed to anchor batch to Solana devnet after ${MAX_RETRIES} attempts. Last error: ${lastError?.message || lastError}`);
+  const res = await getBlockchainAdapter('solana').submitProof(batchId, batchHash);
+  return { txHash: res.txHash, explorerUrl: res.explorerUrl };
 }
 
 export async function getChainStats(): Promise<{
@@ -170,7 +112,7 @@ export async function getChainStats(): Promise<{
   totalTransactionsAnchored: number;
 }> {
   const batches = await getAllSettlementBatches();
-  const anchored = batches.filter(b => b.status === 'confirmed' || b.status === 'anchored');
+  const anchored = batches.filter((b) => b.status === 'confirmed' || b.status === 'anchored');
   return {
     totalBatchesAnchored: anchored.length,
     totalTransactionsAnchored: 0,
@@ -178,81 +120,128 @@ export async function getChainStats(): Promise<{
 }
 
 export async function getAllRecords(): Promise<any[]> {
+  const { getAllSettlementProofs } = await import('../modules/ledger');
   const batches = await getAllSettlementBatches();
-  return batches.map(b => ({
-    batchId: b.batch_id,
-    txHash: b.tx_hash,
-    batchHash: b.batch_hash,
-    explorerUrl: b.tx_hash ? `${EXPLORER_BASE}/${b.tx_hash}?cluster=devnet` : null,
-    anchoredAt: b.confirmed_at || b.created_at,
-    batch: { transactionCount: 0, totalVolume: {} } // Dummy for backward compatibility
-  }));
+  const proofs = await getAllSettlementProofs().catch(() => []);
+  const proofsByBatch = new Map<string, typeof proofs>();
+  for (const p of proofs) {
+    const arr = proofsByBatch.get(p.batch_id) ?? [];
+    arr.push(p);
+    proofsByBatch.set(p.batch_id, arr);
+  }
+
+  return batches.map((b) => {
+    const batchProofs = proofsByBatch.get(b.batch_id) ?? [];
+    const primaryProof = batchProofs[0];
+    const primaryChain = (primaryProof?.chain ||
+      (b.selected_network === 'stellar' ? 'stellar' : 'solana')) as SupportedChain;
+    const adapter = getBlockchainAdapter(primaryChain);
+    const txHash = primaryProof?.tx_hash ?? b.tx_hash ?? null;
+    const explorerUrl =
+      primaryProof?.explorer_url ?? (txHash ? adapter.getExplorerUrl(txHash) : null);
+
+    return {
+      batchId: b.batch_id,
+      selectedNetwork: b.selected_network ?? primaryChain,
+      txHash,
+      batchHash: b.batch_hash,
+      status: b.status,
+      errorDetails: b.error_details ?? null,
+      explorerUrl,
+      anchoredAt: b.confirmed_at || b.created_at,
+      proofs: batchProofs.map((p) => ({
+        chain: p.chain,
+        network: p.network,
+        txHash: p.tx_hash,
+        explorerUrl: p.explorer_url,
+        status: p.status,
+        errorDetails: p.error_details,
+        submittedAt: p.submitted_at,
+        confirmedAt: p.confirmed_at,
+      })),
+      batch: { transactionCount: 0, totalVolume: {} }, // Dummy for backward compatibility
+    };
+  });
 }
 
-export async function verifyBatchOnChain(batchId: string, expectedHash: string): Promise<boolean> {
-  // 1. Fetch batch from db to get txHash
-  const batches = await getAllSettlementBatches();
-  const batch = batches.find(b => b.batch_id === batchId);
-  if (!batch || !batch.tx_hash) throw new Error("Batch not anchored or not found");
-
-  // 2. Fetch transaction from solana devnet
-  const tx = await connection.getTransaction(batch.tx_hash, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
-  if (!tx) throw new Error("Transaction not found on devnet");
-
-  // 3. Extract memo
-  const logMessages = tx.meta?.logMessages || [];
-  const memoLog = logMessages.find(msg => msg.includes('Program log: Memo (len'));
-  if (memoLog) {
-    // Memo logs often look like: 'Program log: Memo (len 64): "hash_string"'
-    const match = memoLog.match(/"(.*)"/);
-    if (match && match[1] === expectedHash) {
-      return true;
-    }
-  }
-  
-  // Alternative: parse transaction instructions if logs don't match
-  // We can fetch parsed transaction for easier parsing
-  const parsedTx = await connection.getParsedTransaction(batch.tx_hash, { commitment: 'confirmed', maxSupportedTransactionVersion: 0 });
-  if (!parsedTx) return false;
-
-  const MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
-  const instructions = parsedTx.transaction.message.instructions;
-  
-  for (const ix of instructions) {
-    if ('programId' in ix && ix.programId.toBase58() === MEMO_PROGRAM_ID && 'parsed' in ix) {
-      if (typeof ix.parsed === 'string' && ix.parsed === expectedHash) {
-        return true;
-      }
-    }
-  }
-  
-  return false;
+export async function verifyBatchOnChain(
+  batchId: string,
+  expectedHash: string
+): Promise<boolean> {
+  const result = await getBlockchainAdapter('solana').verifyProof(batchId, expectedHash);
+  return result.verified;
 }
 
-export async function reconcilePendingBatches(): Promise<{ checked: number; resolved: number }> {
-  const { getPendingSettlementBatches, updateSettlementBatchStatus } = await import('../modules/ledger');
-  const pending = await getPendingSettlementBatches();
-  
+export async function reconcilePendingBatches(): Promise<{
+  checked: number;
+  resolved: number;
+}> {
+  const {
+    getPendingSettlementBatches,
+    getPendingSettlementProofs,
+    upsertSettlementProof,
+    updateSettlementBatchStatus,
+  } = await import('../modules/ledger');
+
+  const pendingProofs = await getPendingSettlementProofs().catch(() => []);
   let resolved = 0;
+
+  for (const proof of pendingProofs) {
+    if (!proof.tx_hash) {
+      await upsertSettlementProof({
+        ...proof,
+        status: 'failed',
+        error_details: proof.error_details || 'Missing transaction hash',
+      });
+      resolved++;
+      continue;
+    }
+
+    try {
+      const adapter = getBlockchainAdapter(proof.chain as SupportedChain);
+      const txStatus = await adapter.getTransactionStatus(proof.tx_hash);
+      if (txStatus.status === 'failed') {
+        await upsertSettlementProof({
+          ...proof,
+          status: 'failed',
+          error_details: txStatus.error || 'Transaction failed on-chain',
+        });
+        resolved++;
+      } else if (txStatus.confirmed) {
+        await upsertSettlementProof({
+          ...proof,
+          status: 'confirmed',
+          confirmed_at: new Date(),
+        });
+        resolved++;
+      }
+    } catch {
+      logger.warn(`Failed to check status for pending ${proof.chain} proof ${proof.batch_id}`);
+    }
+  }
+
+  const pending = await getPendingSettlementBatches();
+  const solana = getBlockchainAdapter('solana');
+
   for (const batch of pending) {
     if (!batch.tx_hash) {
       await updateSettlementBatchStatus(batch.batch_id, 'failed');
       resolved++;
       continue;
     }
-    
+
     try {
-      const status = await connection.getSignatureStatus(batch.tx_hash);
-      if (status && status.value) {
-        if (status.value.err) {
-          await updateSettlementBatchStatus(batch.batch_id, 'failed');
-          resolved++;
-        } else if (status.value.confirmationStatus === 'confirmed' || status.value.confirmationStatus === 'finalized') {
-          await updateSettlementBatchStatus(batch.batch_id, 'confirmed', batch.tx_hash, new Date());
-          resolved++;
-        }
+      const chain = (batch.selected_network === 'stellar' ? 'stellar' : 'solana') as SupportedChain;
+      const adapter = chain === 'stellar' ? getBlockchainAdapter('stellar') : solana;
+      const txStatus = await adapter.getTransactionStatus(batch.tx_hash);
+      if (txStatus.status === 'failed') {
+        await updateSettlementBatchStatus(batch.batch_id, 'failed');
+        resolved++;
+      } else if (txStatus.confirmed) {
+        await updateSettlementBatchStatus(batch.batch_id, 'confirmed', batch.tx_hash, new Date());
+        resolved++;
       }
-    } catch (err) {
+    } catch {
       logger.warn(`Failed to check status for pending batch ${batch.batch_id}`);
     }
   }
