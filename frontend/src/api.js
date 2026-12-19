@@ -77,12 +77,24 @@ export const api = {
     request('GET', `/transactions/${userId}`, null, token),
 
   // ── Settlement ───────────────────────────────────────────
-  settlementRun: (token) =>
-    request('POST', '/settlement/run', null, token),
+  settlementRun: (token, network = 'solana') =>
+    request('POST', '/settlement/run', { network }, token),
 
   settlementStatus: (token) =>
     request('GET', '/settlement/status', null, token),
 
   settlementHistory: (token) =>
     request('GET', '/settlement/history', null, token),
+
+  settlementNetworks: (token) =>
+    request('GET', '/settlement/networks', null, token),
+
+  settlementNetworksHealth: (token) =>
+    request('GET', '/settlement/networks/health', null, token),
+
+  settlementVerify: (token, batchId, network) =>
+    request('GET', `/settlement/${encodeURIComponent(batchId)}/verify${network ? `?network=${encodeURIComponent(network)}` : ''}`, null, token),
+
+  settlementTx: (token, batchId) =>
+    request('GET', `/settlement/${encodeURIComponent(batchId)}/tx`, null, token),
 };
